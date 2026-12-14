@@ -37,7 +37,8 @@ export async function syncNip35Relay(url: string, onEvent: (event: NostrEvent) =
     const filter = nip35PageFilter({ ...options, until });
     const pageEvents: NostrEvent[] = [];
     let reachedEose = false;
-    for await (const message of relay.req([filter])) {
+    const signal = AbortSignal.timeout(20_000);
+    for await (const message of relay.req([filter], { signal })) {
       if (message[0] === 'EVENT') {
         const event = message[2] as unknown as NostrEvent;
         if (event.kind === 2003 && Number.isSafeInteger(event.created_at)) pageEvents.push(event);
