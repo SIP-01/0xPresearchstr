@@ -64,4 +64,36 @@ describe("NIP-35 kind 2003 adapter", () => {
     expect(torrent?.trackers).toEqual([]);
     expect(torrent?.magnetUri).toContain("magnet:?xt=urn:btih:");
   });
+  it("parses OpenFace v2-only announcements and preserves provenance metadata", () => {
+    const event = {
+      kind: NIP35_KIND,
+      content: "OpenFace verified model archive",
+      tags: [
+        ["btmh", "1220" + "b".repeat(64)],
+        ["title", "Qwen/Qwen3-0.6B-FP8"],
+        ["openface_repo", "model", "Qwen/Qwen3-0.6B-FP8", "", "abc123"],
+        ["openface_witness", "1".repeat(64), "eyJzZXEiOjF9"],
+        ["t", "openface"],
+        ["t", "openface:model:qwen/qwen3-0.6b-fp8"],
+        ["file", "model.gguf", "1024", "c".repeat(64), "d".repeat(64)],
+        ["webseed", "https://openface.co/ws/model/Qwen/Qwen3-0.6B-FP8/abc123/"],
+      ],
+    };
+    const torrent = parseNip35Torrent(event);
+    expect(torrent).toMatchObject({
+      title: "Qwen/Qwen3-0.6B-FP8",
+      infoHashV2: "b".repeat(64),
+      openface: {
+        repoType: "model",
+        repoId: "Qwen/Qwen3-0.6B-FP8",
+        revision: "abc123",
+        witnessPublicKey: "1".repeat(64),
+      },
+      files: [{ path: "model.gguf", size: 1024, piecesRoot: "c".repeat(64), sha256: "d".repeat(64) }],
+      webSeeds: ["https://openface.co/ws/model/Qwen/Qwen3-0.6B-FP8/abc123/"],
+    });
+    expect(torrent?.magnetUri).toContain("xt=urn:btmh:1220");
+    expect(torrent?.magnetUri).not.toContain("btih");
+  });
+
 });
