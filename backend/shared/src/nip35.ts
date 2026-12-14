@@ -20,6 +20,8 @@ export interface Nip35EventLike {
 export interface Nip35File {
   path: string;
   size: number;
+  sha256?: string;
+  piecesRoot?: string;
 }
 
 export interface Nip35Torrent {
@@ -30,6 +32,7 @@ export interface Nip35Torrent {
   trackers: string[];
   categories: string[];
   externalIds: string[];
+  infoHashV2?: string;
   magnetUri: string;
 }
 
@@ -79,10 +82,13 @@ export function parseNip35Torrent(event: Nip35EventLike): Nip35Torrent | null {
   for (const tag of values(event.tags, 'file')) {
     const path = tag[1]?.trim();
     const sizeText = tag[2];
-    if (tag.length !== 3 || !path || path.length > 1_024 || !/^\d+$/.test(sizeText ?? '') || filePaths.has(path)) continue;
+    if (tag.length < 3 || tag.length > 4 || !path || path.length > 1_024 || !/^\d+$/.test(sizeText ?? '') || filePaths.has(path)) continue;
     const size = Number(sizeText);
     if (!Number.isSafeInteger(size) || size < 0) continue;
-    files.push({ path, size });
+    const shaTag = values(event.tags, 'sha256').find((candidate) => candidate[1] === path);
+    const sha256 = /^[0-9a-f]{64}$/i.test(shaTag?.[2] ?? '') ? shaTag![2].toLowerCase() : undefined;
+    const piecesRoot = /^[0-9a-f]{64}$/i.test(tag[3] ?? '') ? tag[3].toLowerCase() : undefined;
+    files.push({ path, size, ...(sha256 ? { sha256 } : {}), ...(piecesRoot ? { piecesRoot } : {}) });
     filePaths.add(path);
     if (files.length >= MAX_FILES) break;
   }
@@ -90,15 +96,23 @@ export function parseNip35Torrent(event: Nip35EventLike): Nip35Torrent | null {
   const trackers = [...new Set(values(event.tags, 'tracker')
     .map((tag) => tag[1])
     .filter((value): value is string => Boolean(value && safeTracker(value))))].slice(0, 24);
-  const categories = [...new Set(values(event.tags, 't')
+  const categories = [...new Set([...values(event.tags, 't'), ...values(event.tags, 'category')]
     .map((tag) => tag[1]?.trim().toLowerCase())
     .filter((value): value is string => Boolean(value && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value))))].slice(0, 32);
   const externalIds = [...new Set(values(event.tags, 'i')
     .map((tag) => tag[1]?.trim())
     .filter((value): value is string => Boolean(value && value.length <= 200 && /^[a-z0-9_-]+:[^\s]+$/i.test(value))))].slice(0, 64);
 
+  const v2Tags = values(event.tags, 'i');
+  let infoHashV2: string | undefined;
+  if (v2Tags.length === 1) {
+    const raw = v2Tags[0]?.[1]?.toLowerCase() ?? '';
+    if (raw.startsWith('btmh:1220') && /^[0-9a-f]{64}$/.test(raw.slice(9))) infoHashV2 = raw.slice(9);
+  }
+
   const magnetParts = [
     'xt=urn:btih:' + infoHash.toLowerCase(),
+    ...(infoHashV2 ? ['xt=urn:btmh:1220' + infoHashV2] : []),
     'dn=' + encodeURIComponent(title),
     ...trackers.map((tracker) => 'tr=' + encodeURIComponent(tracker)),
   ];
@@ -111,6 +125,7 @@ export function parseNip35Torrent(event: Nip35EventLike): Nip35Torrent | null {
     trackers,
     categories,
     externalIds,
+    infoHashV2,
     magnetUri: 'magnet:?' + magnetParts.join('&'),
   };
 }
