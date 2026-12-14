@@ -181,7 +181,7 @@ function NostrCard({ result, className }: { result: SearchResult; className?: st
         {result.torrent && (
           <div className="mt-3 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs">
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
-              <span>BT v1: <code>{result.torrent.infoHashV1.slice(0, 12)}…</code></span>
+              <span>{result.torrent.infoHashV1 ? <>BT v1: <code>{result.torrent.infoHashV1.slice(0, 12)}…</code></> : result.torrent.infoHashV2 ? <>BT v2: <code>{result.torrent.infoHashV2.slice(0, 12)}…</code></> : null}</span>
               <span>{result.torrent.files.length} file(s)</span>
               {result.torrent.categories.slice(0, 4).map((tag) => <span key={tag}>#{tag}</span>)}
             </div>
