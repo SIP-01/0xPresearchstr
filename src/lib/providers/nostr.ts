@@ -9,7 +9,7 @@ import type { NostrEvent, NostrFilter } from '@nostrify/nostrify';
 import { nip19 } from 'nostr-tools';
 import { verifyEvent } from 'nostr-tools/pure';
 
-import { getSearchRelayUrls } from '@/lib/appRelays';
+import { getSearchRelayUrls, NIP35_SOURCE_RELAYS } from '@/lib/appRelays';
 import { getSearchRelay } from '@/lib/searchRelays';
 import { refreshDiscoveredRelays } from '@/lib/relayDiscovery';
 import { textOnly } from '@/lib/queryParser';
@@ -240,20 +240,43 @@ export const nostrProvider: SearchProvider = {
     // Query all search relays in parallel and merge/dedupe.
     // (NIP-54 wiki articles get their own dedicated provider + relay pool —
     // see wiki.ts — so they don't burden this fan-out.)
-    const settled = await Promise.allSettled(
-      getSearchRelayUrls().map(async (url) => {
+    const [settled, torrentSettled] = await Promise.all([
+      Promise.allSettled(
+        getSearchRelayUrls().map(async (url) => {
+          const relay = getSearchRelay(url);
+          return relay.query([filter], {
+            signal: AbortSignal.any([signal ?? AbortSignal.timeout(15000), AbortSignal.timeout(8000)]),
+          });
+        }),
+      ),
+      Promise.allSettled(NIP35_SOURCE_RELAYS.map(async (url) => {
         const relay = getSearchRelay(url);
-        return relay.query([filter], {
+        return relay.query([{ kinds: [2003], limit: Math.max(limit, 100) }], {
           signal: AbortSignal.any([signal ?? AbortSignal.timeout(15000), AbortSignal.timeout(8000)]),
         });
-      }),
-    );
+      })),
+    ]);
 
     const eventMap = new Map<string, NostrEvent>();
     for (const r of settled) {
       if (r.status === 'fulfilled') {
         for (const ev of r.value) {
           if (!eventMap.has(ev.id)) eventMap.set(ev.id, ev);
+        }
+      }
+    }
+
+    // NIP-35 source relays are queried with NIP-01 kind filters, not NIP-50 search.
+    const torrentTerms = text.toLowerCase().split(/\s+/).filter((term) => term.length >= 2);
+    for (const r of torrentSettled) {
+      if (r.status !== 'fulfilled') continue;
+      for (const ev of r.value) {
+        if (ev.kind !== 2003) continue;
+        const searchable = [ev.content, ...ev.tags
+          .filter(([name]) => ['title', 't', 'file', 'i'].includes(name))
+          .map((tag) => tag.slice(1).join(' '))].join(' ').toLowerCase();
+        if (torrentTerms.every((term) => searchable.includes(term)) && !eventMap.has(ev.id)) {
+          eventMap.set(ev.id, ev);
         }
       }
     }
