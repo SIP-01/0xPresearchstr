@@ -103,14 +103,13 @@ export function parseNip35Torrent(event: Nip35EventLike): Nip35Torrent | null {
     .filter((value): value is string => Boolean(value && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value))))].slice(0, 32);
   const externalIds = [...new Set(values(event.tags, 'i')
     .map((tag) => tag[1]?.trim())
-    .filter((value): value is string => Boolean(value && value.length <= 200 && /^[a-z0-9_-]+:[^\s]+$/i.test(value))))].slice(0, 64);
+    .filter((value): value is string => Boolean(value && !value.toLowerCase().startsWith('btmh:') && value.length <= 200 && /^[a-z0-9_-]+:[^\s]+$/i.test(value))))].slice(0, 64);
 
-  const v2Tags = values(event.tags, 'i');
+  const v2Tags = values(event.tags, 'i')
+    .map((tag) => tag[1]?.toLowerCase() ?? '')
+    .filter((value) => value.startsWith('btmh:1220'));
   let infoHashV2: string | undefined;
-  if (v2Tags.length === 1) {
-    const raw = v2Tags[0]?.[1]?.toLowerCase() ?? '';
-    if (raw.startsWith('btmh:1220') && /^[0-9a-f]{64}$/.test(raw.slice(9))) infoHashV2 = raw.slice(9);
-  }
+  if (v2Tags.length === 1 && /^[0-9a-f]{64}$/.test(v2Tags[0].slice(9))) infoHashV2 = v2Tags[0].slice(9);
 
   const magnetParts = [
     'xt=urn:btih:' + infoHash.toLowerCase(),
