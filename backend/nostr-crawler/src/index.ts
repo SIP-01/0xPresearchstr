@@ -23,8 +23,11 @@ const log = createLogger('nostr-crawler');
 const INDEXED_KINDS = [0, 1, 1063, 2003, 30023];
 const BATCH_SIZE = parseInt(process.env.NOSTR_BATCH_SIZE || '50', 10);
 const FLUSH_INTERVAL_MS = parseInt(process.env.NOSTR_FLUSH_INTERVAL || '5000', 10);
-const NIP35_SOURCE_RELAYS = (process.env.NIP35_RELAYS || 'wss://relay.nostrface.co,wss://relay2.nostrface.co')
-  .split(',').map((url) => url.trim()).filter(Boolean);
+const NIP35_SOURCE_RELAYS = [...new Set([
+  'wss://relay.nostrface.co',
+  'wss://relay2.nostrface.co',
+  ...(process.env.NIP35_RELAYS || '').split(',').map((url) => url.trim()).filter(Boolean),
+])];
 const NIP35_SYNC_INTERVAL_MS = Math.max(60_000, Number.parseInt(process.env.NIP35_SYNC_INTERVAL_MS || '300000', 10));
 const NIP35_BACKFILL_MAX_PAGES = Math.max(1, Number.parseInt(process.env.NIP35_BACKFILL_MAX_PAGES || '50', 10));
 const NIP35_PAGE_SIZE = Math.max(50, Math.min(2_000, Number.parseInt(process.env.NIP35_PAGE_SIZE || '500', 10)));
@@ -134,7 +137,14 @@ function eventToDocument(event: NostrEvent): SearchDocument {
   const summary = event.tags.find(([n]) => n === 'summary')?.[1];
   const dTag = event.tags.find(([n]) => n === 'd')?.[1];
   const searchableTorrentMetadata = torrent
-    ? [torrent.description, ...torrent.categories, ...torrent.externalIds, ...torrent.files.map((file) => file.path)].filter(Boolean).join(' ')
+    ? [
+        torrent.description,
+        ...torrent.categories,
+        ...torrent.externalIds,
+        ...torrent.files.map((file) => file.path),
+        ...event.tags.filter(([name]) => ['format', 'license', 'architecture', 'quantization', 'params', 'revision', 'upstream'].includes(name))
+          .map((tag) => tag.slice(1).join(' ')),
+      ].filter(Boolean).join(' ')
     : undefined;
 
   // Generate NIP-19 identifier.
