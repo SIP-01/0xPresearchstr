@@ -275,38 +275,48 @@ async function syncNip35Sources(): Promise<void> {
   if (nip35SyncInFlight) return nip35SyncInFlight;
   const startedAt = Math.floor(Date.now() / 1000);
   nip35SyncInFlight = (async () => {
-    // Sweep the complete configured relay pool, not just NostrFace. Every relay gets a kind-2003-only query.
+    // Sweep all configured relays, but issue only kind-2003 reads here.
     for (const url of getRelayUrls()) {
-      const memorySync = lastNip35SyncByRelay.get(url);
-      const persisted = await getNip35RelaySyncState(url);
-      const previousSync = memorySync ?? persisted?.lastSyncAt;
-      const since = previousSync === undefined ? undefined : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
-      const until = previousSync === undefined
-        ? (backfillUntilByRelay.get(url) ?? persisted?.backfillUntil)
-        : undefined;
       try {
+        const memorySync = lastNip35SyncByRelay.get(url);
+        const persisted = await getNip35RelaySyncState(url);
+        const previousSync = memorySync ?? persisted?.lastSyncAt;
+        const since = previousSync === undefined
+          ? undefined
+          : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
+        // Resume a bounded page window even when that window is incremental.
+        const until = backfillUntilByRelay.get(url) ?? persisted?.backfillUntil;
+
         const result = await syncNip35Relay(url, processEvent, {
           pageSize: NIP35_PAGE_SIZE,
           maxPages: NIP35_BACKFILL_MAX_PAGES,
           ...(since === undefined ? {} : { since }),
           ...(until === undefined ? {} : { until }),
         });
+
         log.info(
           { relay: url, events: result.events, pages: result.pages, complete: result.complete, oldestEventAt: result.oldestEventAt },
-          since === undefined ? 'Completed NIP-35 initial backfill' : 'Completed NIP-35 incremental refresh',
+          since === undefined ? 'Completed NIP-35 initial backfill page' : 'Completed NIP-35 incremental refresh page',
         );
+
         if (result.complete) {
           lastNip35SyncByRelay.set(url, startedAt);
           backfillUntilByRelay.delete(url);
           await saveNip35RelaySyncState(url, { lastSyncAt: startedAt });
         } else if (result.nextUntil !== undefined) {
           backfillUntilByRelay.set(url, result.nextUntil);
-          await saveNip35RelaySyncState(url, { ...(previousSync === undefined ? {} : { lastSyncAt: previousSync }), backfillUntil: result.nextUntil });
-          log.warn({ relay: url, pages: result.pages, nextUntil: result.nextUntil }, 'NIP-35 backfill is bounded; the next cycle will resume from the older-page cursor');
+          await saveNip35RelaySyncState(url, {
+            ...(previousSync === undefined ? {} : { lastSyncAt: previousSync }),
+            backfillUntil: result.nextUntil,
+          });
+          log.warn(
+            { relay: url, pages: result.pages, nextUntil: result.nextUntil },
+            'NIP-35 sync reached its page bound; the next cycle will resume from the older-page cursor',
+          );
         }
       } catch (err) {
         status.errors++;
-        log.error({ err, relay: url }, 'NIP-35 source sync failed; the next cycle will retry with an overlapping cursor');
+        log.error({ err, relay: url }, 'NIP-35 source sync failed; the next cycle will retry from its persisted checkpoint');
       }
     }
   })().finally(() => {
