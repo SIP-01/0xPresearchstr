@@ -275,7 +275,8 @@ async function syncNip35Sources(): Promise<void> {
   if (nip35SyncInFlight) return nip35SyncInFlight;
   const startedAt = Math.floor(Date.now() / 1000);
   nip35SyncInFlight = (async () => {
-    for (const url of NIP35_SOURCE_RELAYS) {
+    // Sweep the complete configured relay pool, not just NostrFace. Every relay gets a kind-2003-only query.
+    for (const url of getRelayUrls()) {
       const previousSync = lastNip35SyncByRelay.get(url);
       const since = previousSync === undefined ? undefined : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
       const until = previousSync === undefined ? backfillUntilByRelay.get(url) : undefined;
