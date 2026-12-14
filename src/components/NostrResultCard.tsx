@@ -1,11 +1,13 @@
 import { Link } from 'react-router-dom';
 import type { NostrEvent, NostrMetadata } from '@nostrify/nostrify';
-import { MessageSquare, Repeat2, Heart, FileText, User } from 'lucide-react';
+import { verifyEvent } from 'nostr-tools/pure';
+import { MessageSquare, Repeat2, Heart, FileText, User, Magnet } from 'lucide-react';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { useAuthor } from '@/hooks/useAuthor';
 import { cn } from '@/lib/utils';
 import { sanitizeUrl } from '@/lib/sanitizeUrl';
+import { parseNip35Torrent } from '@/lib/nip35';
 import {
   kindLabel,
   getTitle,
@@ -28,6 +30,14 @@ export function NostrResultCard({ event, className }: NostrResultCardProps) {
   const nip19Id = eventToNip19(event);
   const displayName = metadata?.name || metadata?.display_name || npubShort(event.pubkey);
   const avatar = metadata?.picture ? sanitizeUrl(metadata.picture) : '';
+  const torrent = event.kind === 2003 && verifyEvent(event as Parameters<typeof verifyEvent>[0])
+    ? parseNip35Torrent(event)
+    : null;
+
+  if (event.kind === 2003) {
+    if (!torrent) return null;
+    return <TorrentResultCard event={event} nip19Id={nip19Id} displayName={displayName} torrent={torrent} className={className} />;
+  }
 
   // Render based on kind
   if (event.kind === 0) {
@@ -180,6 +190,53 @@ function NoteResultCard({ event, displayName, avatar, nip19Id, className }: {
         <EventMeta event={event} />
       </div>
     </Link>
+  );
+}
+
+
+/* ─── NIP-35 torrent ─── */
+function TorrentResultCard({ event, nip19Id, displayName, torrent, className }: {
+  event: NostrEvent;
+  nip19Id: string;
+  displayName: string;
+  torrent: NonNullable<ReturnType<typeof parseNip35Torrent>>;
+  className?: string;
+}) {
+  const formatBytes = (bytes: number) => {
+    if (bytes === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+  };
+  const totalBytes = torrent.files.reduce((sum, file) => sum + file.size, 0);
+
+  return (
+    <article className={cn('rounded-xl border border-border/50 bg-card p-4', className)}>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>{displayName}</span>
+        <span>·</span>
+        <span>{timeAgo(event.created_at)}</span>
+        <Badge variant="outline" className="ml-auto border-nostr/30 text-nostr">NIP-35 Torrent</Badge>
+      </div>
+      <Link to={`/${nip19Id}`} className="font-semibold text-foreground hover:text-primary">{torrent.title}</Link>
+      {torrent.description && <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm text-muted-foreground">{torrent.description}</p>}
+      <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
+        <span>{torrent.files.length} file(s)</span>
+        {totalBytes > 0 && <span>· {formatBytes(totalBytes)}</span>}
+        {torrent.categories.map((tag) => <span key={tag} className="text-primary/70">#{tag}</span>)}
+      </div>
+      {torrent.files.length > 0 && (
+        <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+          {torrent.files.slice(0, 4).map((file) => <li key={file.path} className="flex justify-between gap-3"><span className="min-w-0 truncate">{file.path}</span><span className="shrink-0">{formatBytes(file.size)}</span></li>)}
+        </ul>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <a href={torrent.magnetUri} className="inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground" aria-label={`Open magnet for ${torrent.title}`}>
+          <Magnet className="h-4 w-4" /> Open magnet
+        </a>
+        <span className="break-all font-mono text-[10px] text-muted-foreground">{torrent.infoHashV1}</span>
+      </div>
+    </article>
   );
 }
 
