@@ -8,7 +8,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/nip35-sync.test.ts"
+    "test": "tsx --test src/nip35-sync.test.ts ../shared/src/nip35.test.ts"
   },
   "dependencies": {
     "@nostrify/nostrify": "^0.52.0",
