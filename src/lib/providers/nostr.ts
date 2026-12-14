@@ -7,12 +7,14 @@
  */
 import type { NostrEvent, NostrFilter } from '@nostrify/nostrify';
 import { nip19 } from 'nostr-tools';
+import { verifyEvent } from 'nostr-tools/pure';
 
 import { getSearchRelayUrls } from '@/lib/appRelays';
 import { getSearchRelay } from '@/lib/searchRelays';
 import { refreshDiscoveredRelays } from '@/lib/relayDiscovery';
 import { textOnly } from '@/lib/queryParser';
 import { sanitizeUrl } from '@/lib/sanitizeUrl';
+import { parseNip35Torrent } from '@/lib/nip35';
 import type { SearchProvider, SearchOptions, ProviderSearchResponse, SearchResult } from './types';
 
 /**
@@ -81,11 +83,16 @@ function extractRelevantSnippet(content: string, query: string, max = 300): stri
 }
 
 /** Convert a Nostr event into a universal SearchResult. */
-function eventToSearchResult(event: NostrEvent, query: string): SearchResult {
+function eventToSearchResult(event: NostrEvent, query: string): SearchResult | null {
   const nip19Id = eventToNip19(event);
   const internalUrl = `/${nip19Id}`;
 
   // Base result
+  const torrent = event.kind === 2003
+    ? (verifyEvent(event as Parameters<typeof verifyEvent>[0]) ? parseNip35Torrent(event) : null)
+    : undefined;
+  if (event.kind === 2003 && !torrent) return null;
+
   const result: SearchResult = {
     id: event.id,
     title: '',
@@ -146,15 +153,14 @@ function eventToSearchResult(event: NostrEvent, query: string): SearchResult {
     if (lang) result.tags = [lang, ...(result.tags ?? [])].slice(0, 5);
     result.score = 99;
   } else if (event.kind === 2003) {
-    // Torrent (NIP-35) — title + description, magnet link via infohash.
-    const infoHash = getTag(event, 'x');
-    result.title = getTag(event, 'title') || 'Torrent';
-    result.snippet = extractRelevantSnippet(event.content, query, 250);
+    // NIP-35 — validated infohash, file list, categories and trackers.
+    result.title = torrent!.title;
+    result.snippet = extractRelevantSnippet(torrent!.description, query, 250);
     result.kind = 'Torrent';
-    result.domain = 'magnet link';
-    if (infoHash) {
-      result.url = `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(result.title)}`;
-    }
+    result.domain = `${torrent!.files.length} file(s) · NIP-35`;
+    result.url = torrent!.magnetUri;
+    result.tags = torrent!.categories.slice(0, 5);
+    result.torrent = torrent!;
     result.score = 99;
   } else {
     // Note (kind 1) or other
@@ -257,7 +263,7 @@ export const nostrProvider: SearchProvider = {
     const events = [...eventMap.values()]
       .filter((ev) => !isSpammyNote(ev))
       .sort((a, b) => b.created_at - a.created_at);
-    const results = events.map((ev) => eventToSearchResult(ev, query));
+    const results = events.map((ev) => eventToSearchResult(ev, query)).filter((result): result is SearchResult => result !== null);
 
     return { results };
   },
