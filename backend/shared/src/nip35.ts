@@ -96,8 +96,10 @@ export function parseNip35Torrent(event: Nip35EventLike): Nip35Torrent | null {
   const trackers = [...new Set(values(event.tags, 'tracker')
     .map((tag) => tag[1])
     .filter((value): value is string => Boolean(value && safeTracker(value))))].slice(0, 24);
+  const titleValue = title.toLowerCase();
   const categories = [...new Set([...values(event.tags, 't'), ...values(event.tags, 'category')]
     .map((tag) => tag[1]?.trim().toLowerCase())
+    .filter((value) => value !== titleValue)
     .filter((value): value is string => Boolean(value && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value))))].slice(0, 32);
   const externalIds = [...new Set(values(event.tags, 'i')
     .map((tag) => tag[1]?.trim())
