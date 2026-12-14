@@ -173,10 +173,12 @@ export async function getNip35RelaySyncState(relay: string): Promise<Nip35RelayS
 export async function saveNip35RelaySyncState(relay: string, state: Nip35RelaySyncState): Promise<void> {
   const index = await getNip35StateIndex();
   const id = `relay:${encodeURIComponent(relay)}`;
-  await index.addDocuments([{
+  const task = await index.addDocuments([{
     id,
     relay,
     ...(state.lastSyncAt === undefined ? {} : { lastSyncAt: state.lastSyncAt }),
     ...(state.backfillUntil === undefined ? {} : { backfillUntil: state.backfillUntil }),
   }], { primaryKey: 'id' });
+  const completed = await index.waitForTask(task.taskUid, { timeOutMs: 30_000 });
+  if (completed.status !== 'succeeded') throw new Error('NIP-35 sync checkpoint was not persisted');
 }
