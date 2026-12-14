@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { SEARCH_RELAYS } from '@/lib/appRelays';
 import { getSearchRelay } from '@/lib/searchRelays';
 
-export type NostrSearchKind = 'all' | 'notes' | 'profiles' | 'articles' | 'files';
+export type NostrSearchKind = 'all' | 'notes' | 'profiles' | 'articles' | 'files' | 'torrents';
 
 function kindsForFilter(kind: NostrSearchKind): number[] | undefined {
   switch (kind) {
@@ -12,9 +12,10 @@ function kindsForFilter(kind: NostrSearchKind): number[] | undefined {
     case 'profiles': return [0];
     case 'articles': return [30023];
     case 'files': return [1063];
+    case 'torrents': return [2003];
     case 'all':
     default:
-      return [0, 1, 1063, 30023];
+      return [0, 1, 1063, 2003, 30023];
   }
 }
 
