@@ -277,6 +277,7 @@ async function syncNip35Sources(): Promise<void> {
       const previousSync = lastNip35SyncByRelay.get(url);
       const since = previousSync === undefined ? undefined : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
       const until = previousSync === undefined ? backfillUntilByRelay.get(url) : undefined;
+      const until = previousSync === undefined ? backfillUntilByRelay.get(url) : undefined;
       try {
         const result = await syncNip35Relay(url, processEvent, {
           pageSize: NIP35_PAGE_SIZE,
