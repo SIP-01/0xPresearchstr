@@ -266,6 +266,7 @@ async function subscribeToRelay(url: string): Promise<void> {
 // incremental refreshes. The relay subscription remains active for live events;
 // this poll repairs gaps after restarts or transient relay disconnects.
 const lastNip35SyncByRelay = new Map<string, number>();
+const backfillUntilByRelay = new Map<string, number>();
 let nip35SyncInFlight: Promise<void> | null = null;
 
 async function syncNip35Sources(): Promise<void> {
@@ -274,21 +275,26 @@ async function syncNip35Sources(): Promise<void> {
   nip35SyncInFlight = (async () => {
     for (const url of NIP35_SOURCE_RELAYS) {
       const previousSync = lastNip35SyncByRelay.get(url);
-      const since = previousSync === undefined
-        ? undefined
-        : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
+      const since = previousSync === undefined ? undefined : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
+      const until = previousSync === undefined ? backfillUntilByRelay.get(url) : undefined;
       try {
         const result = await syncNip35Relay(url, processEvent, {
           pageSize: NIP35_PAGE_SIZE,
           maxPages: NIP35_BACKFILL_MAX_PAGES,
           ...(since === undefined ? {} : { since }),
+          ...(until === undefined ? {} : { until }),
         });
         log.info(
           { relay: url, events: result.events, pages: result.pages, complete: result.complete, oldestEventAt: result.oldestEventAt },
           since === undefined ? 'Completed NIP-35 initial backfill' : 'Completed NIP-35 incremental refresh',
         );
-        if (result.complete) lastNip35SyncByRelay.set(url, startedAt);
-        else log.warn({ relay: url, pages: result.pages }, 'NIP-35 sync reached its page bound; the next cycle will continue the backfill');
+        if (result.complete) {
+          lastNip35SyncByRelay.set(url, startedAt);
+          backfillUntilByRelay.delete(url);
+        } else if (result.nextUntil !== undefined) {
+          backfillUntilByRelay.set(url, result.nextUntil);
+          log.warn({ relay: url, pages: result.pages, nextUntil: result.nextUntil }, 'NIP-35 backfill is bounded; the next cycle will resume from the older-page cursor');
+        }
       } catch (err) {
         status.errors++;
         log.error({ err, relay: url }, 'NIP-35 source sync failed; the next cycle will retry with an overlapping cursor');
