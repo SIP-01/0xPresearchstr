@@ -11,7 +11,7 @@ import { NRelay1 } from '@nostrify/nostrify';
 import { nip19 } from 'nostr-tools';
 import { verifyEvent } from 'nostr-tools/pure';
 import { createLogger } from '../../shared/src/logger.js';
-import { indexDocuments, getSearchIndex } from '../../shared/src/meili.js';
+import { indexDocuments, getSearchIndex, getNip35RelaySyncState, saveNip35RelaySyncState } from '../../shared/src/meili.js';
 import { checkContentPolicy } from '../../shared/src/content-policy.js';
 import type { SearchDocument, NostrEvent, CrawlerStatus } from '../../shared/src/types.js';
 import { parseNip35Torrent } from '../../shared/src/nip35.js';
@@ -277,9 +277,13 @@ async function syncNip35Sources(): Promise<void> {
   nip35SyncInFlight = (async () => {
     // Sweep the complete configured relay pool, not just NostrFace. Every relay gets a kind-2003-only query.
     for (const url of getRelayUrls()) {
-      const previousSync = lastNip35SyncByRelay.get(url);
+      const memorySync = lastNip35SyncByRelay.get(url);
+      const persisted = await getNip35RelaySyncState(url);
+      const previousSync = memorySync ?? persisted?.lastSyncAt;
       const since = previousSync === undefined ? undefined : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
-      const until = previousSync === undefined ? backfillUntilByRelay.get(url) : undefined;
+      const until = previousSync === undefined
+        ? (backfillUntilByRelay.get(url) ?? persisted?.backfillUntil)
+        : undefined;
       try {
         const result = await syncNip35Relay(url, processEvent, {
           pageSize: NIP35_PAGE_SIZE,
@@ -294,8 +298,10 @@ async function syncNip35Sources(): Promise<void> {
         if (result.complete) {
           lastNip35SyncByRelay.set(url, startedAt);
           backfillUntilByRelay.delete(url);
+          await saveNip35RelaySyncState(url, { lastSyncAt: startedAt });
         } else if (result.nextUntil !== undefined) {
           backfillUntilByRelay.set(url, result.nextUntil);
+          await saveNip35RelaySyncState(url, { ...(previousSync === undefined ? {} : { lastSyncAt: previousSync }), backfillUntil: result.nextUntil });
           log.warn({ relay: url, pages: result.pages, nextUntil: result.nextUntil }, 'NIP-35 backfill is bounded; the next cycle will resume from the older-page cursor');
         }
       } catch (err) {
