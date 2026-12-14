@@ -121,3 +121,62 @@ export async function searchIndex(
     highlightPostTag: '</mark>',
   });
 }
+
+export interface Nip35RelaySyncState {
+  lastSyncAt?: number;
+  backfillUntil?: number;
+}
+
+interface Nip35RelaySyncStateDocument extends Nip35RelaySyncState {
+  id: string;
+  relay: string;
+}
+
+const NIP35_STATE_INDEX = `${INDEX_NAME}_nip35_sync_state`;
+let nip35StateIndexPromise: Promise<Index<Nip35RelaySyncStateDocument>> | null = null;
+
+/** Dedicated durable checkpoint store; state documents never enter search results. */
+async function getNip35StateIndex(): Promise<Index<Nip35RelaySyncStateDocument>> {
+  if (!nip35StateIndexPromise) {
+    nip35StateIndexPromise = (async () => {
+      const client = getMeiliClient();
+      try {
+        return await client.getIndex<Nip35RelaySyncStateDocument>(NIP35_STATE_INDEX);
+      } catch {
+        await client.createIndex(NIP35_STATE_INDEX, { primaryKey: 'id' });
+        return client.index<Nip35RelaySyncStateDocument>(NIP35_STATE_INDEX);
+      }
+    })().catch((error) => {
+      nip35StateIndexPromise = null;
+      throw error;
+    });
+  }
+  return nip35StateIndexPromise;
+}
+
+/** Load one relay's persisted NIP-35 backfill/incremental checkpoint. */
+export async function getNip35RelaySyncState(relay: string): Promise<Nip35RelaySyncState | undefined> {
+  const index = await getNip35StateIndex();
+  const id = `relay:${encodeURIComponent(relay)}`;
+  try {
+    const document = await index.getDocument<Nip35RelaySyncStateDocument>(id);
+    return {
+      ...(typeof document.lastSyncAt === 'number' ? { lastSyncAt: document.lastSyncAt } : {}),
+      ...(typeof document.backfillUntil === 'number' ? { backfillUntil: document.backfillUntil } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Persist a relay checkpoint independently from the searchable event index. */
+export async function saveNip35RelaySyncState(relay: string, state: Nip35RelaySyncState): Promise<void> {
+  const index = await getNip35StateIndex();
+  const id = `relay:${encodeURIComponent(relay)}`;
+  await index.addDocuments([{
+    id,
+    relay,
+    ...(state.lastSyncAt === undefined ? {} : { lastSyncAt: state.lastSyncAt }),
+    ...(state.backfillUntil === undefined ? {} : { backfillUntil: state.backfillUntil }),
+  }], { primaryKey: 'id' });
+}
