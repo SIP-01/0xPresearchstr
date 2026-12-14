@@ -143,7 +143,9 @@ async function getNip35StateIndex(): Promise<Index<Nip35RelaySyncStateDocument>>
       try {
         return await client.getIndex<Nip35RelaySyncStateDocument>(NIP35_STATE_INDEX);
       } catch {
-        await client.createIndex(NIP35_STATE_INDEX, { primaryKey: 'id' });
+        const task = await client.createIndex(NIP35_STATE_INDEX, { primaryKey: 'id' });
+        const completed = await client.waitForTask(task.taskUid, { timeOutMs: 30_000 });
+        if (completed.status !== 'succeeded') throw new Error('NIP-35 sync state index was not created');
         return client.index<Nip35RelaySyncStateDocument>(NIP35_STATE_INDEX);
       }
     })().catch((error) => {
