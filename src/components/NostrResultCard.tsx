@@ -234,7 +234,7 @@ function TorrentResultCard({ event, nip19Id, displayName, torrent, className }: 
         <a href={torrent.magnetUri} className="inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground" aria-label={`Open magnet for ${torrent.title}`}>
           <Magnet className="h-4 w-4" /> Open magnet
         </a>
-        <span className="break-all font-mono text-[10px] text-muted-foreground">{torrent.infoHashV1}</span>
+        <span className="break-all font-mono text-[10px] text-muted-foreground">{torrent.infoHashV1 ?? `v2:${torrent.infoHashV2?.slice(0, 16) ?? 'unknown'}`}</span>
       </div>
     </article>
   );
