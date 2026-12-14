@@ -13,6 +13,7 @@ const kinds: { id: NostrSearchKind; label: string }[] = [
   { id: 'profiles', label: 'Profiles' },
   { id: 'articles', label: 'Articles' },
   { id: 'files', label: 'Files' },
+  { id: 'torrents', label: 'Torrents' },
 ];
 
 export function KindFilter({ value, onChange, className }: KindFilterProps) {

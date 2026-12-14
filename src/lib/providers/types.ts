@@ -1,3 +1,5 @@
+import type { Nip35Torrent } from '@/lib/nip35';
+
 /**
  * Universal search provider interface.
  *
@@ -66,6 +68,8 @@ export interface SearchResult {
   tags?: string[];
   /** Original Nostr event data if applicable. */
   nostrEvent?: import('@nostrify/nostrify').NostrEvent;
+  /** Parsed NIP-35 metadata for a kind-2003 torrent result. */
+  torrent?: Nip35Torrent;
   /** Score used for ranking (higher = better). */
   score?: number;
   /**

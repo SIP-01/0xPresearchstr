@@ -111,6 +111,15 @@ export const SEARCH_RELAYS = [
   'wss://relay.pocketnostr.com/',
 ];
 
+/**
+ * Read-only NIP-35 source relays. Queried with ordinary NIP-01 kind filters,
+ * not NIP-50 `search`, because source relays are not required to implement it.
+ */
+export const NIP35_SOURCE_RELAYS = [
+  'wss://relay.nostrface.co/',
+  'wss://relay2.nostrface.co/',
+];
+
 /* ------------------------------------------------------------------ */
 /* Pool customization (user-managed, localStorage)                     */
 /* ------------------------------------------------------------------ */

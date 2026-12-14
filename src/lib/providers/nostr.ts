@@ -7,12 +7,14 @@
  */
 import type { NostrEvent, NostrFilter } from '@nostrify/nostrify';
 import { nip19 } from 'nostr-tools';
+import { verifyEvent } from 'nostr-tools/pure';
 
-import { getSearchRelayUrls } from '@/lib/appRelays';
+import { getSearchRelayUrls, NIP35_SOURCE_RELAYS } from '@/lib/appRelays';
 import { getSearchRelay } from '@/lib/searchRelays';
 import { refreshDiscoveredRelays } from '@/lib/relayDiscovery';
 import { textOnly } from '@/lib/queryParser';
 import { sanitizeUrl } from '@/lib/sanitizeUrl';
+import { parseNip35Torrent } from '@/lib/nip35';
 import type { SearchProvider, SearchOptions, ProviderSearchResponse, SearchResult } from './types';
 
 /**
@@ -81,11 +83,16 @@ function extractRelevantSnippet(content: string, query: string, max = 300): stri
 }
 
 /** Convert a Nostr event into a universal SearchResult. */
-function eventToSearchResult(event: NostrEvent, query: string): SearchResult {
+function eventToSearchResult(event: NostrEvent, query: string): SearchResult | null {
   const nip19Id = eventToNip19(event);
   const internalUrl = `/${nip19Id}`;
 
   // Base result
+  const torrent = event.kind === 2003
+    ? (verifyEvent(event as Parameters<typeof verifyEvent>[0]) ? parseNip35Torrent(event) : null)
+    : undefined;
+  if (event.kind === 2003 && !torrent) return null;
+
   const result: SearchResult = {
     id: event.id,
     title: '',
@@ -146,15 +153,14 @@ function eventToSearchResult(event: NostrEvent, query: string): SearchResult {
     if (lang) result.tags = [lang, ...(result.tags ?? [])].slice(0, 5);
     result.score = 99;
   } else if (event.kind === 2003) {
-    // Torrent (NIP-35) — title + description, magnet link via infohash.
-    const infoHash = getTag(event, 'x');
-    result.title = getTag(event, 'title') || 'Torrent';
-    result.snippet = extractRelevantSnippet(event.content, query, 250);
+    // NIP-35 — validated infohash, file list, categories and trackers.
+    result.title = torrent!.title;
+    result.snippet = extractRelevantSnippet(torrent!.description, query, 250);
     result.kind = 'Torrent';
-    result.domain = 'magnet link';
-    if (infoHash) {
-      result.url = `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(result.title)}`;
-    }
+    result.domain = `${torrent!.files.length} file(s) · NIP-35`;
+    result.url = torrent!.magnetUri;
+    result.tags = torrent!.categories.slice(0, 5);
+    result.torrent = torrent!;
     result.score = 99;
   } else {
     // Note (kind 1) or other
@@ -234,14 +240,22 @@ export const nostrProvider: SearchProvider = {
     // Query all search relays in parallel and merge/dedupe.
     // (NIP-54 wiki articles get their own dedicated provider + relay pool —
     // see wiki.ts — so they don't burden this fan-out.)
-    const settled = await Promise.allSettled(
-      getSearchRelayUrls().map(async (url) => {
+    const [settled, torrentSettled] = await Promise.all([
+      Promise.allSettled(
+        getSearchRelayUrls().map(async (url) => {
+          const relay = getSearchRelay(url);
+          return relay.query([filter], {
+            signal: AbortSignal.any([signal ?? AbortSignal.timeout(15000), AbortSignal.timeout(8000)]),
+          });
+        }),
+      ),
+      Promise.allSettled(NIP35_SOURCE_RELAYS.map(async (url) => {
         const relay = getSearchRelay(url);
-        return relay.query([filter], {
+        return relay.query([{ kinds: [2003], limit: Math.max(limit, 100) }], {
           signal: AbortSignal.any([signal ?? AbortSignal.timeout(15000), AbortSignal.timeout(8000)]),
         });
-      }),
-    );
+      })),
+    ]);
 
     const eventMap = new Map<string, NostrEvent>();
     for (const r of settled) {
@@ -252,12 +266,27 @@ export const nostrProvider: SearchProvider = {
       }
     }
 
+    // NIP-35 source relays are queried with NIP-01 kind filters, not NIP-50 search.
+    const torrentTerms = text.toLowerCase().split(/\s+/).filter((term) => term.length >= 2);
+    for (const r of torrentSettled) {
+      if (r.status !== 'fulfilled') continue;
+      for (const ev of r.value) {
+        if (ev.kind !== 2003) continue;
+        const searchable = [ev.content, ...ev.tags
+          .filter(([name]) => ['title', 't', 'file', 'i'].includes(name))
+          .map((tag) => tag.slice(1).join(' '))].join(' ').toLowerCase();
+        if (torrentTerms.every((term) => searchable.includes(term)) && !eventMap.has(ev.id)) {
+          eventMap.set(ev.id, ev);
+        }
+      }
+    }
+
     // Sort by recency (NIP-50 relay relevance doesn't survive cross-relay merge),
     // drop spammy notes, then normalize.
     const events = [...eventMap.values()]
       .filter((ev) => !isSpammyNote(ev))
       .sort((a, b) => b.created_at - a.created_at);
-    const results = events.map((ev) => eventToSearchResult(ev, query));
+    const results = events.map((ev) => eventToSearchResult(ev, query)).filter((result): result is SearchResult => result !== null);
 
     return { results };
   },

@@ -9,17 +9,21 @@
 
 import { NRelay1 } from '@nostrify/nostrify';
 import { nip19 } from 'nostr-tools';
+import { verifyEvent } from 'nostr-tools/pure';
 import { createLogger } from '../../shared/src/logger.js';
 import { indexDocuments, getSearchIndex } from '../../shared/src/meili.js';
 import { checkContentPolicy } from '../../shared/src/content-policy.js';
 import type { SearchDocument, NostrEvent, CrawlerStatus } from '../../shared/src/types.js';
+import { parseNip35Torrent } from '../../shared/src/nip35.js';
 
 const log = createLogger('nostr-crawler');
 
 // ─── Configuration ───
-const INDEXED_KINDS = [0, 1, 1063, 30023];
+const INDEXED_KINDS = [0, 1, 1063, 2003, 30023];
 const BATCH_SIZE = parseInt(process.env.NOSTR_BATCH_SIZE || '50', 10);
 const FLUSH_INTERVAL_MS = parseInt(process.env.NOSTR_FLUSH_INTERVAL || '5000', 10);
+const NIP35_SOURCE_RELAYS = (process.env.NIP35_RELAYS || 'wss://relay.nostrface.co,wss://relay2.nostrface.co')
+  .split(',').map((url) => url.trim()).filter(Boolean);
 
 /**
  * Default relay list. Override with NOSTR_RELAYS env var (comma-separated).
@@ -37,10 +41,11 @@ const DEFAULT_RELAYS = [
 
 function getRelayUrls(): string[] {
   const envRelays = process.env.NOSTR_RELAYS;
-  if (envRelays) {
-    return envRelays.split(',').map(r => r.trim()).filter(Boolean);
-  }
-  return DEFAULT_RELAYS;
+  const configured = envRelays
+    ? envRelays.split(',').map(r => r.trim()).filter(Boolean)
+    : DEFAULT_RELAYS;
+  // NIP-35 source relays are always included for torrent catalogue coverage.
+  return [...new Set([...configured, ...NIP35_SOURCE_RELAYS])];
 }
 
 // ─── Event deduplication ───
@@ -118,10 +123,14 @@ function resolveNostrReferences(content: string): string {
 
 /** Convert a Nostr event to a search document. */
 function eventToDocument(event: NostrEvent): SearchDocument {
+  const torrent = event.kind === 2003 ? parseNip35Torrent(event) : null;
   const tags = event.tags.filter(([n]) => n === 't').map(([, v]) => v);
-  const title = event.tags.find(([n]) => n === 'title')?.[1];
+  const title = torrent?.title || event.tags.find(([n]) => n === 'title')?.[1];
   const summary = event.tags.find(([n]) => n === 'summary')?.[1];
   const dTag = event.tags.find(([n]) => n === 'd')?.[1];
+  const searchableTorrentMetadata = torrent
+    ? [torrent.description, ...torrent.categories, ...torrent.externalIds, ...torrent.files.map((file) => file.path)].filter(Boolean).join(' ')
+    : undefined;
 
   // Generate NIP-19 identifier.
   let nip19Id: string;
@@ -160,9 +169,10 @@ function eventToDocument(event: NostrEvent): SearchDocument {
   return {
     id: event.id,
     source: 'nostr',
-    content: event.kind === 0 ? profileContent : resolvedContent,
+    content: event.kind === 0 ? profileContent : (searchableTorrentMetadata || resolvedContent),
     title: title || (event.kind === 0 ? authorName : undefined),
-    summary,
+    summary: summary || (torrent ? `${torrent.files.length} file(s) · ${torrent.categories.join(', ')}` : undefined),
+    url: torrent?.magnetUri,
     timestamp: event.created_at,
     date: new Date(event.created_at * 1000).toISOString(),
     kind: event.kind,
@@ -178,6 +188,17 @@ function eventToDocument(event: NostrEvent): SearchDocument {
 function processEvent(event: NostrEvent): void {
   // Deduplicate.
   if (!dedupe(event.id)) return;
+
+  // Kind 2003 is indexed only when its Nostr signature and NIP-35 structure validate.
+  if (event.kind === 2003) {
+    const signatureValid = verifyEvent(event as Parameters<typeof verifyEvent>[0]);
+    const torrentValid = parseNip35Torrent(event);
+    if (!signatureValid || !torrentValid) {
+      status.documentsBlocked++;
+      log.debug({ eventId: event.id, signatureValid, torrentValid: Boolean(torrentValid) }, 'Rejected invalid NIP-35 event');
+      return;
+    }
+  }
 
   // Content policy check.
   const verdict = checkContentPolicy(event.content);
