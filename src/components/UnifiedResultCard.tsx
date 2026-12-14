@@ -178,6 +178,22 @@ function NostrCard({ result, className }: { result: SearchResult; className?: st
         )}
 
         {/* Content / snippet — hidden behind a NIP-36 content warning if present */}
+        {result.torrent && (
+          <div className="mt-3 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs">
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+              <span>BT v1: <code>{result.torrent.infoHashV1.slice(0, 12)}…</code></span>
+              <span>{result.torrent.files.length} file(s)</span>
+              {result.torrent.categories.slice(0, 4).map((tag) => <span key={tag}>#{tag}</span>)}
+            </div>
+            {result.torrent.files.length > 0 && (
+              <p className="mt-2 line-clamp-2 text-muted-foreground">
+                {result.torrent.files.slice(0, 3).map((file) => file.path).join(' · ')}
+              </p>
+            )}
+            <p className="mt-2 font-medium text-primary">Open magnet link</p>
+          </div>
+        )}
+
         {cw === null ? (
           <p className="text-sm text-foreground/90 leading-relaxed line-clamp-4 whitespace-pre-wrap break-words">
             {result.snippet}
