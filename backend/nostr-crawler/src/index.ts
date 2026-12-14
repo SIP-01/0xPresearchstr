@@ -275,8 +275,8 @@ async function syncNip35Sources(): Promise<void> {
   if (nip35SyncInFlight) return nip35SyncInFlight;
   const startedAt = Math.floor(Date.now() / 1000);
   nip35SyncInFlight = (async () => {
-    // Sweep all configured relays, but issue only kind-2003 reads here.
-    for (const url of getRelayUrls()) {
+    // Sweep the dedicated NIP-35 source set (NostrFace plus optional compatible relays).
+    for (const url of NIP35_SOURCE_RELAYS) {
       try {
         const memorySync = lastNip35SyncByRelay.get(url);
         const persisted = await getNip35RelaySyncState(url);
