@@ -132,7 +132,9 @@ function resolveNostrReferences(content: string): string {
 /** Convert a Nostr event to a search document. */
 function eventToDocument(event: NostrEvent): SearchDocument {
   const torrent = event.kind === 2003 ? parseNip35Torrent(event) : null;
-  const tags = event.tags.filter(([n]) => n === 't').map(([, v]) => v);
+  const tags = event.kind === 2003 && torrent
+    ? torrent.categories
+    : event.tags.filter(([n]) => n === 't').map(([, v]) => v);
   const title = torrent?.title || event.tags.find(([n]) => n === 'title')?.[1];
   const summary = event.tags.find(([n]) => n === 'summary')?.[1];
   const dTag = event.tags.find(([n]) => n === 'd')?.[1];
@@ -201,10 +203,7 @@ function eventToDocument(event: NostrEvent): SearchDocument {
 
 /** Process an incoming event: dedupe, check policy, buffer for indexing. */
 function processEvent(event: NostrEvent): void {
-  // Deduplicate.
-  if (!dedupe(event.id)) return;
-
-  // Kind 2003 is indexed only when its Nostr signature and NIP-35 structure validate.
+  // Validate kind-2003 events before they can occupy the dedupe cache.
   if (event.kind === 2003) {
     const signatureValid = verifyEvent(event as Parameters<typeof verifyEvent>[0]);
     const torrentValid = parseNip35Torrent(event);
@@ -214,6 +213,9 @@ function processEvent(event: NostrEvent): void {
       return;
     }
   }
+
+  // Deduplicate only after kind-2003 verification.
+  if (!dedupe(event.id)) return;
 
   // Content policy check.
   const verdict = checkContentPolicy(event.content);
