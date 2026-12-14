@@ -143,7 +143,15 @@ function eventToDocument(event: NostrEvent): SearchDocument {
         torrent.description,
         ...torrent.categories,
         ...torrent.externalIds,
-        ...torrent.files.map((file) => file.path),
+        ...torrent.files.flatMap((file) => [file.path, file.sha256, file.piecesRoot].filter(Boolean)),
+        ...torrent.webSeeds,
+        ...(torrent.openface ? [
+          torrent.openface.repoType,
+          torrent.openface.repoId,
+          torrent.openface.subset,
+          torrent.openface.revision,
+          torrent.openface.witnessPublicKey,
+        ].filter(Boolean) : []),
         ...event.tags.filter(([name]) => ['format', 'license', 'architecture', 'quantization', 'params', 'revision', 'upstream'].includes(name))
           .map((tag) => tag.slice(1).join(' ')),
       ].filter(Boolean).join(' ')
