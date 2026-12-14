@@ -22,6 +22,8 @@ const log = createLogger('nostr-crawler');
 const INDEXED_KINDS = [0, 1, 1063, 2003, 30023];
 const BATCH_SIZE = parseInt(process.env.NOSTR_BATCH_SIZE || '50', 10);
 const FLUSH_INTERVAL_MS = parseInt(process.env.NOSTR_FLUSH_INTERVAL || '5000', 10);
+const NIP35_SOURCE_RELAYS = (process.env.NIP35_RELAYS || 'wss://relay.nostrface.co,wss://relay2.nostrface.co')
+  .split(',').map((url) => url.trim()).filter(Boolean);
 
 /**
  * Default relay list. Override with NOSTR_RELAYS env var (comma-separated).
@@ -39,10 +41,11 @@ const DEFAULT_RELAYS = [
 
 function getRelayUrls(): string[] {
   const envRelays = process.env.NOSTR_RELAYS;
-  if (envRelays) {
-    return envRelays.split(',').map(r => r.trim()).filter(Boolean);
-  }
-  return DEFAULT_RELAYS;
+  const configured = envRelays
+    ? envRelays.split(',').map(r => r.trim()).filter(Boolean)
+    : DEFAULT_RELAYS;
+  // NIP-35 source relays are always included for torrent catalogue coverage.
+  return [...new Set([...configured, ...NIP35_SOURCE_RELAYS])];
 }
 
 // ─── Event deduplication ───
