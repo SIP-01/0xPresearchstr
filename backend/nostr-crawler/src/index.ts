@@ -11,10 +11,11 @@ import { NRelay1 } from '@nostrify/nostrify';
 import { nip19 } from 'nostr-tools';
 import { verifyEvent } from 'nostr-tools/pure';
 import { createLogger } from '../../shared/src/logger.js';
-import { indexDocuments, getSearchIndex } from '../../shared/src/meili.js';
+import { indexDocuments, getSearchIndex, getNip35RelaySyncState, saveNip35RelaySyncState } from '../../shared/src/meili.js';
 import { checkContentPolicy } from '../../shared/src/content-policy.js';
 import type { SearchDocument, NostrEvent, CrawlerStatus } from '../../shared/src/types.js';
 import { parseNip35Torrent } from '../../shared/src/nip35.js';
+import { syncNip35Relay } from './nip35-sync.js';
 
 const log = createLogger('nostr-crawler');
 
@@ -22,8 +23,15 @@ const log = createLogger('nostr-crawler');
 const INDEXED_KINDS = [0, 1, 1063, 2003, 30023];
 const BATCH_SIZE = parseInt(process.env.NOSTR_BATCH_SIZE || '50', 10);
 const FLUSH_INTERVAL_MS = parseInt(process.env.NOSTR_FLUSH_INTERVAL || '5000', 10);
-const NIP35_SOURCE_RELAYS = (process.env.NIP35_RELAYS || 'wss://relay.nostrface.co,wss://relay2.nostrface.co')
-  .split(',').map((url) => url.trim()).filter(Boolean);
+const NIP35_SOURCE_RELAYS = [...new Set([
+  'wss://relay.nostrface.co',
+  'wss://relay2.nostrface.co',
+  ...(process.env.NIP35_RELAYS || '').split(',').map((url) => url.trim()).filter(Boolean),
+])];
+const NIP35_SYNC_INTERVAL_MS = Math.max(60_000, Number.parseInt(process.env.NIP35_SYNC_INTERVAL_MS || '300000', 10));
+const NIP35_BACKFILL_MAX_PAGES = Math.max(1, Number.parseInt(process.env.NIP35_BACKFILL_MAX_PAGES || '50', 10));
+const NIP35_PAGE_SIZE = Math.max(50, Math.min(2_000, Number.parseInt(process.env.NIP35_PAGE_SIZE || '500', 10)));
+const NIP35_OVERLAP_SEC = Math.max(60, Number.parseInt(process.env.NIP35_OVERLAP_SEC || '900', 10));
 
 /**
  * Default relay list. Override with NOSTR_RELAYS env var (comma-separated).
@@ -124,12 +132,21 @@ function resolveNostrReferences(content: string): string {
 /** Convert a Nostr event to a search document. */
 function eventToDocument(event: NostrEvent): SearchDocument {
   const torrent = event.kind === 2003 ? parseNip35Torrent(event) : null;
-  const tags = event.tags.filter(([n]) => n === 't').map(([, v]) => v);
+  const tags = event.kind === 2003 && torrent
+    ? torrent.categories
+    : event.tags.filter(([n]) => n === 't').map(([, v]) => v);
   const title = torrent?.title || event.tags.find(([n]) => n === 'title')?.[1];
   const summary = event.tags.find(([n]) => n === 'summary')?.[1];
   const dTag = event.tags.find(([n]) => n === 'd')?.[1];
   const searchableTorrentMetadata = torrent
-    ? [torrent.description, ...torrent.categories, ...torrent.externalIds, ...torrent.files.map((file) => file.path)].filter(Boolean).join(' ')
+    ? [
+        torrent.description,
+        ...torrent.categories,
+        ...torrent.externalIds,
+        ...torrent.files.map((file) => file.path),
+        ...event.tags.filter(([name]) => ['format', 'license', 'architecture', 'quantization', 'params', 'revision', 'upstream'].includes(name))
+          .map((tag) => tag.slice(1).join(' ')),
+      ].filter(Boolean).join(' ')
     : undefined;
 
   // Generate NIP-19 identifier.
@@ -186,10 +203,7 @@ function eventToDocument(event: NostrEvent): SearchDocument {
 
 /** Process an incoming event: dedupe, check policy, buffer for indexing. */
 function processEvent(event: NostrEvent): void {
-  // Deduplicate.
-  if (!dedupe(event.id)) return;
-
-  // Kind 2003 is indexed only when its Nostr signature and NIP-35 structure validate.
+  // Validate kind-2003 events before they can occupy the dedupe cache.
   if (event.kind === 2003) {
     const signatureValid = verifyEvent(event as Parameters<typeof verifyEvent>[0]);
     const torrentValid = parseNip35Torrent(event);
@@ -199,6 +213,9 @@ function processEvent(event: NostrEvent): void {
       return;
     }
   }
+
+  // Deduplicate only after kind-2003 verification.
+  if (!dedupe(event.id)) return;
 
   // Content policy check.
   const verdict = checkContentPolicy(event.content);
@@ -247,6 +264,67 @@ async function subscribeToRelay(url: string): Promise<void> {
   }
 }
 
+// NIP-35 catalogue sync: full bounded backfill on startup, then overlapping
+// incremental refreshes. The relay subscription remains active for live events;
+// this poll repairs gaps after restarts or transient relay disconnects.
+const lastNip35SyncByRelay = new Map<string, number>();
+const backfillUntilByRelay = new Map<string, number>();
+let nip35SyncInFlight: Promise<void> | null = null;
+
+async function syncNip35Sources(): Promise<void> {
+  if (nip35SyncInFlight) return nip35SyncInFlight;
+  const startedAt = Math.floor(Date.now() / 1000);
+  nip35SyncInFlight = (async () => {
+    // Sweep the dedicated NIP-35 source set (NostrFace plus optional compatible relays).
+    for (const url of NIP35_SOURCE_RELAYS) {
+      try {
+        const memorySync = lastNip35SyncByRelay.get(url);
+        const persisted = await getNip35RelaySyncState(url);
+        const previousSync = memorySync ?? persisted?.lastSyncAt;
+        const since = previousSync === undefined
+          ? undefined
+          : Math.max(0, previousSync - NIP35_OVERLAP_SEC);
+        // Resume a bounded page window even when that window is incremental.
+        const until = backfillUntilByRelay.get(url) ?? persisted?.backfillUntil;
+
+        const result = await syncNip35Relay(url, processEvent, {
+          pageSize: NIP35_PAGE_SIZE,
+          maxPages: NIP35_BACKFILL_MAX_PAGES,
+          ...(since === undefined ? {} : { since }),
+          ...(until === undefined ? {} : { until }),
+        });
+
+        log.info(
+          { relay: url, events: result.events, pages: result.pages, complete: result.complete, oldestEventAt: result.oldestEventAt },
+          since === undefined ? 'Completed NIP-35 initial backfill page' : 'Completed NIP-35 incremental refresh page',
+        );
+
+        if (result.complete) {
+          lastNip35SyncByRelay.set(url, startedAt);
+          backfillUntilByRelay.delete(url);
+          await saveNip35RelaySyncState(url, { lastSyncAt: startedAt });
+        } else if (result.nextUntil !== undefined) {
+          backfillUntilByRelay.set(url, result.nextUntil);
+          await saveNip35RelaySyncState(url, {
+            ...(previousSync === undefined ? {} : { lastSyncAt: previousSync }),
+            backfillUntil: result.nextUntil,
+          });
+          log.warn(
+            { relay: url, pages: result.pages, nextUntil: result.nextUntil },
+            'NIP-35 sync reached its page bound; the next cycle will resume from the older-page cursor',
+          );
+        }
+      } catch (err) {
+        status.errors++;
+        log.error({ err, relay: url }, 'NIP-35 source sync failed; the next cycle will retry from its persisted checkpoint');
+      }
+    }
+  })().finally(() => {
+    nip35SyncInFlight = null;
+  });
+  return nip35SyncInFlight;
+}
+
 /** Health check: verify Meilisearch is reachable and index exists. */
 async function healthCheck(): Promise<void> {
   try {
@@ -271,6 +349,10 @@ async function main(): Promise<void> {
 
   // Periodic batch flush.
   setInterval(() => void flushBatch(), FLUSH_INTERVAL_MS);
+
+  // Backfill NostrFace and configured NIP-35 source relays, then refresh every 5 minutes.
+  void syncNip35Sources();
+  setInterval(() => void syncNip35Sources(), NIP35_SYNC_INTERVAL_MS);
 
   // Connect to all relays in parallel.
   const relays = getRelayUrls();

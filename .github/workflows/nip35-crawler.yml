@@ -1,0 +1,34 @@
+name: NIP-35 crawler checks
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "backend/nostr-crawler/**"
+      - "backend/shared/**"
+      - ".github/workflows/nip35-crawler.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crawler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install shared service dependencies
+        working-directory: backend/shared
+        run: npm install
+      - name: Install crawler dependencies
+        working-directory: backend/nostr-crawler
+        run: npm install
+      - name: Test NIP-35 pagination
+        working-directory: backend/nostr-crawler
+        run: npm test
+      - name: Type-check crawler and shared modules
+        working-directory: backend/nostr-crawler
+        run: npm run typecheck
