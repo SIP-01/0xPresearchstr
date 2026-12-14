@@ -4,10 +4,12 @@ import type { NostrEvent } from '../../shared/src/types.js';
 export interface Nip35SyncOptions {
   /** NIP-01 relay page size. */
   pageSize?: number;
-  /** Bound the initial backfill so one relay cannot monopolize the crawler. */
+  /** Bound work per cycle; incomplete backfills resume from nextUntil. */
   maxPages?: number;
-  /** When set, only sync events at or after this timestamp. */
+  /** Incremental window lower bound. */
   since?: number;
+  /** Older-page cursor used to continue a bounded initial backfill. */
+  until?: number;
 }
 
 export interface Nip35SyncResult {
@@ -15,13 +17,14 @@ export interface Nip35SyncResult {
   pages: number;
   complete: boolean;
   oldestEventAt?: number;
+  /** Pass back as options.until on the next cycle when complete is false. */
+  nextUntil?: number;
 }
 
 /**
  * Pull kind-2003 events from one relay using NIP-01 timestamp pagination.
- * Callers must verify signatures and validate NIP-35 metadata before indexing.
- * A full sync is bounded by maxPages; recurring incremental syncs should pass
- * an overlapping since timestamp so relay disconnects do not create gaps.
+ * The caller must verify signatures and validate NIP-35 metadata before indexing.
+ * Pages are bounded; callers can resume large backfills with the returned cursor.
  */
 export async function syncNip35Relay(
   url: string,
@@ -31,17 +34,14 @@ export async function syncNip35Relay(
   const pageSize = Math.max(50, Math.min(2_000, Math.floor(options.pageSize ?? 500)));
   const maxPages = Math.max(1, Math.min(200, Math.floor(options.maxPages ?? 40)));
   const relay = new NRelay1(url);
-  let until: number | undefined;
+  let until = options.until;
   let events = 0;
   let pages = 0;
   let oldestEventAt: number | undefined;
   let complete = false;
 
   while (pages < maxPages) {
-    const filter: { kinds: number[]; limit: number; since?: number; until?: number } = {
-      kinds: [2003],
-      limit: pageSize,
-    };
+    const filter: { kinds: number[]; limit: number; since?: number; until?: number } = { kinds: [2003], limit: pageSize };
     if (options.since !== undefined) filter.since = options.since;
     if (until !== undefined) filter.until = until;
 
@@ -50,7 +50,7 @@ export async function syncNip35Relay(
     for await (const message of relay.req([filter])) {
       if (message[0] === 'EVENT') {
         const event = message[2] as unknown as NostrEvent;
-        if (event.kind === 2003 && typeof event.created_at === 'number') pageEvents.push(event);
+        if (event.kind === 2003 && Number.isSafeInteger(event.created_at)) pageEvents.push(event);
       } else if (message[0] === 'EOSE') {
         reachedEose = true;
         break;
@@ -58,12 +58,9 @@ export async function syncNip35Relay(
     }
 
     pages++;
-    for (const event of pageEvents) {
-      onEvent(event);
-      events++;
-    }
+    for (const event of pageEvents) { onEvent(event); events++; }
 
-    if (pageEvents.length === 0 || pageEvents.length < pageSize) {
+    if (pageEvents.length < pageSize) {
       complete = reachedEose;
       break;
     }
@@ -80,5 +77,5 @@ export async function syncNip35Relay(
     until = nextUntil;
   }
 
-  return { events, pages, complete, oldestEventAt };
+  return { events, pages, complete, oldestEventAt, ...(until === undefined ? {} : { nextUntil: until }) };
 }
