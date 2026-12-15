@@ -23,6 +23,18 @@ export function nextNip35Until(eventTimes: number[], currentUntil?: number, sinc
  * The caller must verify signatures and validate NIP-35 metadata before indexing.
  * Pages are bounded; callers can resume large backfills with the returned cursor.
  */
+/**
+ * Persist a relay checkpoint only after its events are durable in the search index.
+ * Saving the cursor first makes a restart skip events the next cycle will not request.
+ */
+export async function commitNip35RelayProgress(
+  flushIndexedEvents: () => Promise<void>,
+  persistCheckpoint: () => Promise<void>,
+): Promise<void> {
+  await flushIndexedEvents();
+  await persistCheckpoint();
+}
+
 export async function syncNip35Relay(url: string, onEvent: (event: NostrEvent) => void, options: Nip35SyncOptions = {}): Promise<Nip35SyncResult> {
   const pageSize = nip35PageFilter(options).limit;
   const maxPages = Math.max(1, Math.min(200, Math.floor(options.maxPages ?? 40)));

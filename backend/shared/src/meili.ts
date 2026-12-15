@@ -83,10 +83,13 @@ export async function getSearchIndex(): Promise<Index<SearchDocument>> {
 }
 
 /** Add or update documents in the search index. */
-export async function indexDocuments(docs: SearchDocument[]): Promise<void> {
+export async function indexDocuments(docs: SearchDocument[], options?: { wait?: boolean }): Promise<void> {
   if (docs.length === 0) return;
   const index = await getSearchIndex();
-  await index.addDocuments(docs, { primaryKey: 'id' });
+  const task = await index.addDocuments(docs, { primaryKey: 'id' });
+  if (!options?.wait) return;
+  const completed = await index.waitForTask(task.taskUid, { timeOutMs: 30_000 });
+  if (completed.status !== 'succeeded') throw new Error('Search documents were not indexed');
 }
 
 /** Remove documents by their IDs. */

@@ -15,7 +15,7 @@ import { indexDocuments, getSearchIndex, getNip35RelaySyncState, saveNip35RelayS
 import { checkContentPolicy } from '../../shared/src/content-policy.js';
 import type { SearchDocument, NostrEvent, CrawlerStatus } from '../../shared/src/types.js';
 import { parseNip35Torrent } from '../../shared/src/nip35.js';
-import { syncNip35Relay } from './nip35-sync.js';
+import { commitNip35RelayProgress, syncNip35Relay } from './nip35-sync.js';
 
 const log = createLogger('nostr-crawler');
 
@@ -87,20 +87,34 @@ const status: CrawlerStatus = {
 
 async function flushBatch(): Promise<void> {
   if (batch.length === 0) return;
-  const toFlush = [...batch];
-  batch = [];
+  const toFlush = batch.splice(0, batch.length);
 
   try {
-    await indexDocuments(toFlush);
+    await indexDocuments(toFlush, { wait: true });
     status.documentsIndexed += toFlush.length;
     status.lastActivity = Date.now();
     log.info(`Indexed ${toFlush.length} Nostr events (total: ${status.documentsIndexed})`);
   } catch (err) {
     status.errors++;
     log.error({ err }, `Failed to index batch of ${toFlush.length} events`);
-    // Re-add to batch for retry.
-    batch.push(...toFlush);
+    // Put the failed batch back ahead of anything accepted while the write was in flight.
+    batch.unshift(...toFlush);
+    throw err;
   }
+}
+
+// One index write at a time. The checkpoint must wait for this chain, including
+// batches that were already handed off during the relay page loop.
+let flushQueue: Promise<void> = Promise.resolve();
+
+function scheduleFlush(): Promise<void> {
+  const run = flushQueue.then(() => flushBatch());
+  flushQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function scheduleFlushDetached(): void {
+  void scheduleFlush().catch(() => undefined);
 }
 
 // ─── nostr: reference resolver ───
@@ -231,7 +245,7 @@ function processEvent(event: NostrEvent): void {
 
   // Auto-flush when batch is full.
   if (batch.length >= BATCH_SIZE) {
-    void flushBatch();
+    scheduleFlushDetached();
   }
 }
 
@@ -299,20 +313,26 @@ async function syncNip35Sources(): Promise<void> {
           since === undefined ? 'Completed NIP-35 initial backfill page' : 'Completed NIP-35 incremental refresh page',
         );
 
-        if (result.complete) {
-          lastNip35SyncByRelay.set(url, startedAt);
-          backfillUntilByRelay.delete(url);
-          await saveNip35RelaySyncState(url, { lastSyncAt: startedAt });
-        } else if (result.nextUntil !== undefined) {
-          backfillUntilByRelay.set(url, result.nextUntil);
-          await saveNip35RelaySyncState(url, {
-            ...(previousSync === undefined ? {} : { lastSyncAt: previousSync }),
-            backfillUntil: result.nextUntil,
+        if (result.complete || result.nextUntil !== undefined) {
+          // The page loop only buffers events. Move the cursor after Meilisearch
+          // has accepted them, or a restart will not request this window again.
+          await commitNip35RelayProgress(() => scheduleFlush(), async () => {
+            if (result.complete) {
+              await saveNip35RelaySyncState(url, { lastSyncAt: startedAt });
+              lastNip35SyncByRelay.set(url, startedAt);
+              backfillUntilByRelay.delete(url);
+            } else if (result.nextUntil !== undefined) {
+              await saveNip35RelaySyncState(url, {
+                ...(previousSync === undefined ? {} : { lastSyncAt: previousSync }),
+                backfillUntil: result.nextUntil,
+              });
+              backfillUntilByRelay.set(url, result.nextUntil);
+              log.warn(
+                { relay: url, pages: result.pages, nextUntil: result.nextUntil },
+                'NIP-35 sync reached its page bound; the next cycle will resume from the older-page cursor',
+              );
+            }
           });
-          log.warn(
-            { relay: url, pages: result.pages, nextUntil: result.nextUntil },
-            'NIP-35 sync reached its page bound; the next cycle will resume from the older-page cursor',
-          );
         }
       } catch (err) {
         status.errors++;
@@ -348,7 +368,7 @@ async function main(): Promise<void> {
   status.running = true;
 
   // Periodic batch flush.
-  setInterval(() => void flushBatch(), FLUSH_INTERVAL_MS);
+  setInterval(() => scheduleFlushDetached(), FLUSH_INTERVAL_MS);
 
   // Backfill NostrFace and configured NIP-35 source relays, then refresh every 5 minutes.
   void syncNip35Sources();
